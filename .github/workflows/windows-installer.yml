@@ -1,0 +1,47 @@
+name: Build Tabi Security EXE
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile and test Java 21
+        shell: pwsh
+        run: |
+          $java = Join-Path $env:JAVA_HOME_21_X64 'bin'
+          $env:PATH = "$java;$env:PATH"
+          New-Item -ItemType Directory -Force build,app,dist | Out-Null
+          javac --release 21 -encoding UTF-8 -d build src/TabiSecurity.java
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          jar --create --file app/TabiSecurity.jar --main-class TabiSecurity -C build .
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          java -jar app/TabiSecurity.jar --self-test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Package native installer
+        shell: pwsh
+        run: |
+          $java = Join-Path $env:JAVA_HOME_21_X64 'bin'
+          $env:PATH = "$java;$env:PATH"
+          if (!(Get-Command candle.exe -ErrorAction SilentlyContinue)) {
+            $wix = Join-Path ${env:ProgramFiles(x86)} 'WiX Toolset v3.14\bin'
+            if (Test-Path "$wix\candle.exe") { $env:PATH = "$wix;$env:PATH" }
+          }
+          Get-Command candle.exe,light.exe -ErrorAction Stop
+          jpackage --type exe --name 'Tabi Security' --app-version 0.5.1 --vendor 'Tabi Security' --input app --main-jar TabiSecurity.jar --main-class TabiSecurity --dest dist --java-options '-Xms64m' --java-options '-Xmx512m' --win-menu --win-shortcut --win-dir-chooser --win-per-user-install
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $exe = Get-ChildItem dist -Filter '*.exe' | Select-Object -First 1
+          if (!$exe -or $exe.Length -lt 1000000) { throw 'No valid-sized installer generated' }
+          Rename-Item $exe.FullName 'Tabi-Security-Setup-v0.5.1-x64.exe'
+          $file = Get-Item dist/Tabi-Security-Setup-v0.5.1-x64.exe
+          $sha = (Get-FileHash $file.FullName -Algorithm SHA256).Hash
+          "$sha  $($file.Name)" | Set-Content dist/SHA256.txt -Encoding ascii
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Tabi-Security-EXE-x64
+          path: dist/
+          retention-days: 7
+          if-no-files-found: error
